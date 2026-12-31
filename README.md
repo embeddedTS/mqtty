@@ -78,6 +78,16 @@ Raw `.jsonl` logs are still accepted for replay and inspection. With `--raw`, st
 mqtty-serial-bridge [--config /etc/mqtty-serial-bridge.toml]
 ```
 
+By default the bridge opens all USB serial ports it discovers. Add a `[[usb_exclude]]` entry to the bridge config to leave a device available for another program. For example, this skips all serial interfaces on devices with USB ID `35b0:0001`.
+
+```toml
+[[usb_exclude]]
+vid = "35b0"
+pid = "0001"
+```
+
+Use `[[usb_match]]` to limit discovery to specific devices. Both lists accept multiple entries and match hexadecimal IDs regardless of case. Omit a field or use `"*"` to match any value. Exclusions take precedence over `[[usb_match]]`.
+
 It subscribes to:
 
 * `<topic_base>/<port>/device_serial_input`

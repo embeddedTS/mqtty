@@ -50,6 +50,14 @@ class SerialBridgeHelpersTests(unittest.TestCase):
         self.assertTrue(usb_allowed('0403', '6001', allow))
         self.assertFalse(usb_allowed('10c4', 'ea60', allow))
 
+    def test_usb_exclude_takes_precedence_over_usb_match(self) -> None:
+        allow = (('0403', '*'), ('10c4', 'ea60'))
+        exclude = (('0403', '6010'), ('*', 'ea60'))
+        self.assertFalse(usb_allowed('0403', '6010', allow, exclude))
+        self.assertFalse(usb_allowed('10c4', 'ea60', allow, exclude))
+        self.assertTrue(usb_allowed('0403', '6001', allow, exclude))
+        self.assertFalse(usb_allowed('1a86', '7523', allow, exclude))
+
 
 class SerialBridgeConfigTests(unittest.TestCase):
     def test_load_config_defaults(self) -> None:
@@ -62,6 +70,25 @@ class SerialBridgeConfigTests(unittest.TestCase):
         self.assertEqual(cfg.mqtt.port, 1883)
         self.assertEqual(cfg.mqtt.topic_base, 'testbench')
         self.assertIsNone(cfg.usb_match)
+        self.assertEqual(cfg.usb_exclude, ())
+
+    def test_load_config_reads_usb_exclude_without_usb_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / 'bridge.toml'
+            path.write_text(
+                '[[usb_exclude]]\n'
+                'vid = "35B0"\n'
+                'pid = "0001"\n'
+                '[[usb_exclude]]\n'
+                'vid = "1A86"\n',
+                encoding='utf-8',
+            )
+            cfg = load_config(path)
+
+        self.assertEqual(cfg.usb_exclude, (('35b0', '0001'), ('1a86', '*')))
+        self.assertFalse(usb_allowed('35b0', '0001', cfg.usb_match, cfg.usb_exclude))
+        self.assertTrue(usb_allowed('35b0', '0000', cfg.usb_match, cfg.usb_exclude))
+        self.assertFalse(usb_allowed('1a86', '7523', cfg.usb_match, cfg.usb_exclude))
 
     def test_load_config_reads_usb_match_list(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -196,6 +223,23 @@ class SerialBridgeMQTTTests(unittest.TestCase):
             bridge = SerialBridge(cfg, serial_base_path=serial_base)
 
             self.assertEqual(bridge._list_candidate_ports(), {'platform-ci_hdrc.1-usb-0:1.4.3.2:1.0'})
+
+    def test_excluded_port_is_ignored_before_opening(self) -> None:
+        cfg = SerialBridgeConfig(
+            mqtt=MQTTBridgeConfig(host='broker.local', port=1883, topic_base='testbench/serial'),
+            usb_match=None,
+            usb_exclude=(('35b0', '0001'),),
+        )
+        bridge = SerialBridge(cfg)
+        with (
+            patch('mqtty.serial_bridge.vid_pid_from_symlink', return_value=('35b0', '0001')),
+            patch.object(bridge, 'start_serial_thread') as start,
+        ):
+            bridge._handle_new_port('port-a')
+
+        start.assert_not_called()
+        self.assertIn('port-a', bridge.ignored_ports)
+        self.assertFalse(bridge.opened_real_devices)
 
     def test_publish_port_availability_is_retained_json(self) -> None:
         cfg = SerialBridgeConfig(
