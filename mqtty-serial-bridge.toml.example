@@ -19,6 +19,12 @@ topic_base = "testbench/serial"
 # vid = "*"
 # pid = "*"
 
+## Leave matching USB serial ports available for other programs.
+## Exclusions take precedence over usb_match and use the same wildcards.
+# [[usb_exclude]]
+# vid = "35b0"
+# pid = "0001"
+
 ## Optional serial aliases. These override <serial-base-path>/<port>.alias files
 ## and the default alias of the resolved local device path, such as /dev/ttyACM0.
 #[serial_aliases]

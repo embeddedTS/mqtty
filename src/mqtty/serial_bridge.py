@@ -48,6 +48,8 @@ DEVICE_SERIAL_OUTPUT_TOPIC = 'device_serial_output'
 
 logger = logging.getLogger(__name__)
 
+USBPatterns = tuple[tuple[str, str], ...]
+
 
 @dataclass(frozen=True, slots=True)
 class MQTTBridgeConfig:
@@ -59,8 +61,9 @@ class MQTTBridgeConfig:
 @dataclass(frozen=True, slots=True)
 class SerialBridgeConfig:
     mqtt: MQTTBridgeConfig
-    usb_match: tuple[tuple[str, str], ...] | None
+    usb_match: USBPatterns | None
     serial_aliases: dict[str, str] = field(default_factory=dict)
+    usb_exclude: USBPatterns = ()
 
 
 @dataclass(slots=True)
@@ -88,6 +91,13 @@ def extract_port_name(topic: str, topic_base: str) -> str | None:
     return topic_parts[-2]
 
 
+def _usb_patterns(entries: list[dict[str, Any]]) -> USBPatterns:
+    return tuple(
+        (str(entry.get('vid', '*')).lower(), str(entry.get('pid', '*')).lower())
+        for entry in entries
+    )
+
+
 def load_config(path: Path) -> SerialBridgeConfig:
     if not path.exists():
         raise FileNotFoundError(path)
@@ -102,20 +112,14 @@ def load_config(path: Path) -> SerialBridgeConfig:
         topic_base=join_topic_path(str(mqtt_raw.get('topic_base', 'testbench'))),
     )
 
-    usb_match_raw = raw.get('usb_match')
-    usb_match: tuple[tuple[str, str], ...] | None = None
-
-    if usb_match_raw:
-        allow_list: list[tuple[str, str]] = []
-        for entry in usb_match_raw:
-            vid = str(entry.get('vid', '*')).lower()
-            pid = str(entry.get('pid', '*')).lower()
-            allow_list.append((vid, pid))
-        usb_match = tuple(allow_list)
-
     serial_aliases = {str(port): str(alias) for port, alias in raw.get('serial_aliases', {}).items()}
 
-    return SerialBridgeConfig(mqtt=mqtt_cfg, usb_match=usb_match, serial_aliases=serial_aliases)
+    return SerialBridgeConfig(
+        mqtt=mqtt_cfg,
+        usb_match=_usb_patterns(raw.get('usb_match', [])) or None,
+        usb_exclude=_usb_patterns(raw.get('usb_exclude', [])),
+        serial_aliases=serial_aliases,
+    )
 
 
 def load_config_with_fallback(path: Path | None) -> tuple[SerialBridgeConfig, Path]:
@@ -154,14 +158,11 @@ def vid_pid_from_symlink(symlink: Path) -> tuple[str, str] | None:
         return None
 
 
-def usb_allowed(vid: str, pid: str, allow: tuple[tuple[str, str], ...] | None) -> bool:
-    if allow is None:
-        return True
+def usb_allowed(vid: str, pid: str, allow: USBPatterns | None, exclude: USBPatterns = ()) -> bool:
+    def matches(patterns: USBPatterns) -> bool:
+        return any(v in {'*', vid} and p in {'*', pid} for v, p in patterns)
 
-    for allow_vid, allow_pid in allow:
-        if allow_vid in {'*', vid} and allow_pid in {'*', pid}:
-            return True
-    return False
+    return not matches(exclude) and (allow is None or matches(allow))
 
 
 class SerialBridge:
@@ -441,7 +442,7 @@ class SerialBridge:
             return
 
         vid, pid = vid_pid
-        if not usb_allowed(vid, pid, self.cfg.usb_match):
+        if not usb_allowed(vid, pid, self.cfg.usb_match, self.cfg.usb_exclude):
             logger.info('Ignoring Serial Port <%s:%s>: %s', vid, pid, port)
             with self._state_lock:
                 self.ignored_ports.add(port)
